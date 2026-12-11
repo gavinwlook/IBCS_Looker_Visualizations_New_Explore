@@ -1,0 +1,19 @@
+{
+  "name": "ibcs-looker-visualizations-new-explore",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Complete 7-chart IBCS-compliant Looker Custom Visualization Suite with built-in in-canvas Style drawer for Looker's New Explore Experience, built with TypeScript and pure SVG.",
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/build_vite.mjs",
+    "dev": "vite",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "jsdom": "^25.0.1",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.8",
+    "vitest": "^2.1.4"
+  }
+}

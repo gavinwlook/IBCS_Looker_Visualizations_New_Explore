@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Looker IBCS Custom Visualizations (New Explore Edition) — Local Preview Harness</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px 20px 32px;
+      background: #F4F5F7;
+      color: #202124;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+      padding: 10px 14px;
+      background: #FFFFFF;
+      border: 1px solid #DADCE0;
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    .toolbar-group { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    select, button {
+      font-size: 12px;
+      padding: 5px 8px;
+      border: 1px solid #BDC1C6;
+      border-radius: 4px;
+      background: #FFFFFF;
+      color: #202124;
+      cursor: pointer;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    @media (max-width: 1080px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .tile {
+      background: #FFFFFF;
+      border: 1px solid #DADCE0;
+      border-radius: 6px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      height: 450px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+    }
+    .tile-wide { grid-column: 1 / -1; height: 470px; }
+    .tile-meta {
+      font-size: 11px;
+      color: #5F6368;
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .tile-host { flex: 1 1 auto; min-height: 0; width: 100%; }
+    #drill-log {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: #1A73E8;
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <strong>IBCS Visualizations (New Explore Edition) — Click “Style” on any chart</strong>
+      <label>Compare vs:
+        <select id="ctrl-cmp">
+          <option value="PY" selected>Prior Year (PY)</option>
+          <option value="PL">Plan / Budget (PL)</option>
+        </select>
+      </label>
+      <label>Polarity:
+        <select id="ctrl-pol">
+          <option value="higher_is_good" selected>Higher is Good (Revenue)</option>
+          <option value="lower_is_good">Lower is Good (Cost)</option>
+        </select>
+      </label>
+      <label>Palette:
+        <select id="ctrl-pal">
+          <option value="accessible" selected>Accessible Green/Red</option>
+          <option value="ibcs_classic">IBCS Classic Hichert</option>
+        </select>
+      </label>
+      <label>Waterfall Mode:
+        <select id="ctrl-wf">
+          <option value="variance_bridge" selected>Variance Bridge (Shape A)</option>
+          <option value="account_waterfall">P&amp;L Waterfall (Gross→Net)</option>
+        </select>
+      </label>
+      <label>Tree Mode:
+        <select id="ctrl-tree">
+          <option value="dimension_hierarchy" selected>Dimension Breakdown (Region → Product)</option>
+          <option value="kpi_formula">DuPont ROA KPI Formula Tree</option>
+        </select>
+      </label>
+    </div>
+    <div id="drill-log">Click “Style” (top-right) on any chart to test live updateConfig persistence</div>
+  </div>
+
+  <div class="grid">
+    <div class="tile">
+      <div class="tile-meta"><span>viz/ibcs_timeseries.js</span><span>1. Column Chart — Shape B (Pivoted AC / rFC / PY / PL)</span></div>
+      <div id="host-timeseries" class="tile-host"></div>
+    </div>
+    <div class="tile">
+      <div class="tile-meta"><span>viz/ibcs_line.js</span><span>5. Line Chart — Continuous Trend with Explicit Markers</span></div>
+      <div id="host-line" class="tile-host"></div>
+    </div>
+    <div class="tile">
+      <div class="tile-meta"><span>viz/ibcs_pin_chart.js</span><span>3. Pin / Lollipop Chart — Relative Variance (Δ%)</span></div>
+      <div id="host-pin" class="tile-host"></div>
+    </div>
+    <div class="tile">
+      <div class="tile-meta"><span>viz/ibcs_waterfall.js</span><span>4. Waterfall / Bridge — Variance Bridge &amp; P&amp;L</span></div>
+      <div id="host-waterfall" class="tile-host"></div>
+    </div>
+    <div class="tile tile-wide">
+      <div class="tile-meta"><span>viz/ibcs_variance_bar.js</span><span>2. Bar Chart — Shared-Scale Small Multiples (Product Group × Region)</span></div>
+      <div id="host-bar" class="tile-host"></div>
+    </div>
+    <div class="tile tile-wide">
+      <div class="tile-meta"><span>viz/ibcs_table.js</span><span>6. Table-Chart Hybrid (Matrix) — Inline Bars &amp; Pins</span></div>
+      <div id="host-table" class="tile-host"></div>
+    </div>
+    <div class="tile tile-wide">
+      <div class="tile-meta"><span>viz/ibcs_tree.js</span><span>7. Decomposition Tree — Dimension Hierarchy &amp; DuPont KPI Formula</span></div>
+      <div id="host-tree" class="tile-host"></div>
+    </div>
+  </div>
+
+  <script>
+    // Minimal Looker Host API v2 shim for loading compiled production bundles locally,
+    // including full `updateConfig` round-trip persistence for the New Explore Style drawer.
+    const registeredPlugins = {};
+    const tileState = {};
+    window.looker = {
+      plugins: {
+        visualizations: {
+          add(plugin) {
+            plugin.clearErrors = () => {};
+            plugin.addError = (err) => console.error('Looker addError:', err);
+            plugin.trigger = (evt, payload) => {
+              if (evt === 'printSize') {
+                console.log(`[${plugin.id}] printSize ->`, payload);
+              } else if (evt === 'updateConfig' && Array.isArray(payload) && payload[0]) {
+                const st = tileState[plugin.id];
+                if (st) {
+                  Object.assign(st.config, payload[0]);
+                  document.getElementById('drill-log').textContent =
+                    `updateConfig [${plugin.id}]: ${JSON.stringify(payload[0])}`;
+                  plugin.updateAsync(
+                    st.fixture.data,
+                    st.el,
+                    {...st.config},
+                    st.fixture.queryResponse,
+                    {print: false},
+                    () => {},
+                  );
+                }
+              }
+            };
+            registeredPlugins[plugin.id] = plugin;
+          },
+        },
+      },
+    };
+    window.LookerCharts = {
+      Utils: {
+        textForCell(cell) {
+          if (!cell) return '';
+          if (cell.rendered) return cell.rendered;
+          return cell.value == null ? '' : String(cell.value);
+        },
+        htmlForCell(cell) {
+          return this.textForCell(cell);
+        },
+        filterableValueForCell(cell) {
+          return this.textForCell(cell);
+        },
+        openDrillMenu(opts) {
+          const labels = (opts.links || []).map((l) => l.label).join(', ');
+          document.getElementById('drill-log').textContent = `Looker Drill Fired: ${labels}`;
+        },
+      },
+    };
+  </script>
+
+  <script src="mock_data.js"></script>
+  <script src="../viz/ibcs_timeseries.js"></script>
+  <script src="../viz/ibcs_variance_bar.js"></script>
+  <script src="../viz/ibcs_pin_chart.js"></script>
+  <script src="../viz/ibcs_waterfall.js"></script>
+  <script src="../viz/ibcs_line.js"></script>
+  <script src="../viz/ibcs_table.js"></script>
+  <script src="../viz/ibcs_tree.js"></script>
+
+  <script>
+    const created = new Set();
+    function renderAll() {
+      const cmp = document.getElementById('ctrl-cmp').value;
+      const pol = document.getElementById('ctrl-pol').value;
+      const pal = document.getElementById('ctrl-pal').value;
+      const wfMode = document.getElementById('ctrl-wf').value;
+      const treeMode = document.getElementById('ctrl-tree').value;
+
+      const shared = {
+        comparison_scenario: cmp,
+        metric_polarity: pol,
+        variance_palette: pal,
+        header_org: 'Nordic BioPharma GmbH · Commercial Reporting (Synthetic Demo)',
+      };
+
+      const runs = [
+        {
+          id: 'ibcs_timeseries',
+          el: document.getElementById('host-timeseries'),
+          fixture: window.IBCS_MOCK_FIXTURES.timeseriesPivoted,
+          config: {...shared},
+        },
+        {
+          id: 'ibcs_line',
+          el: document.getElementById('host-line'),
+          fixture: window.IBCS_MOCK_FIXTURES.timeseriesPivoted,
+          config: {...shared, show_variance_shading: true},
+        },
+        {
+          id: 'ibcs_pin_chart',
+          el: document.getElementById('host-pin'),
+          fixture: window.IBCS_MOCK_FIXTURES.flatMeasures,
+          config: {...shared, orientation: 'horizontal'},
+        },
+        {
+          id: 'ibcs_waterfall',
+          el: document.getElementById('host-waterfall'),
+          fixture: wfMode === 'account_waterfall'
+            ? window.IBCS_MOCK_FIXTURES.pnlWaterfall
+            : window.IBCS_MOCK_FIXTURES.flatMeasures,
+          config: {
+            ...shared,
+            bridge_mode: wfMode,
+            orientation: wfMode === 'account_waterfall' ? 'vertical' : 'horizontal',
+          },
+        },
+        {
+          id: 'ibcs_variance_bar',
+          el: document.getElementById('host-bar'),
+          fixture: window.IBCS_MOCK_FIXTURES.smallMultiplesPivoted,
+          config: {...shared, enable_small_multiples: true},
+        },
+        {
+          id: 'ibcs_table',
+          el: document.getElementById('host-table'),
+          fixture: window.IBCS_MOCK_FIXTURES.smallMultiplesPivoted,
+          config: {...shared, enable_hierarchy: true, total_row_position: 'top'},
+        },
+        {
+          id: 'ibcs_tree',
+          el: document.getElementById('host-tree'),
+          fixture: treeMode === 'kpi_formula'
+            ? window.IBCS_MOCK_FIXTURES.dupontRoa
+            : window.IBCS_MOCK_FIXTURES.smallMultiplesPivoted,
+          config: {
+            ...shared,
+            tree_mode: treeMode,
+            orientation: treeMode === 'kpi_formula' ? 'vertical' : 'horizontal',
+          },
+        },
+      ];
+
+      for (const r of runs) {
+        const plugin = registeredPlugins[r.id];
+        if (!plugin) {
+          r.el.textContent = `Plugin ${r.id} not loaded (run npm run build first).`;
+          continue;
+        }
+        tileState[r.id] = {el: r.el, fixture: r.fixture, config: {...r.config}};
+        if (!created.has(r.id)) {
+          plugin.create(r.el, r.config);
+          created.add(r.id);
+        }
+        plugin.updateAsync(
+          r.fixture.data,
+          r.el,
+          {...tileState[r.id].config},
+          r.fixture.queryResponse,
+          {print: false},
+          () => {},
+        );
+      }
+    }
+
+    ['ctrl-cmp', 'ctrl-pol', 'ctrl-pal', 'ctrl-wf', 'ctrl-tree'].forEach((id) => {
+      document.getElementById(id).addEventListener('change', renderAll);
+    });
+    renderAll();
+  </script>
+</body>
+</html>

@@ -1,0 +1,38 @@
+{
+  "label": "IBCS Visualizations Suite (New Explore)",
+  "category_label": "Plug-ins",
+  "branding": {
+    "image_uri": "https://raw.githubusercontent.com/gavinwlook/IBCS_Looker_Visualizations_New_Explore/main/assets/ibcs_icon.png",
+    "tagline": "Complete 7-chart IBCS-compliant Looker visualization suite with built-in in-canvas Style configuration drawer for Looker's New Explore Experience (Column, Bar, Pin / Lollipop, Waterfall / Bridge, Line, Variance Table, and Decomposition Tree)."
+  },
+  "constants": {
+    "VIS_TIMESERIES_LABEL": {
+      "label": "Time-Series Column Variance Label",
+      "description": "Display name shown in the Looker visualization picker for the IBCS Time-Series Variance chart."
+    },
+    "VIS_VARIANCE_BAR_LABEL": {
+      "label": "Structural Variance Bar Label",
+      "description": "Display name shown in the Looker visualization picker for the IBCS Structural Variance Bar & Small Multiples chart."
+    },
+    "VIS_PIN_CHART_LABEL": {
+      "label": "Pin / Lollipop Variance Label",
+      "description": "Display name shown in the Looker visualization picker for the IBCS Pin / Lollipop Variance chart."
+    },
+    "VIS_WATERFALL_LABEL": {
+      "label": "Waterfall / Bridge Label",
+      "description": "Display name shown in the Looker visualization picker for the IBCS Waterfall / Bridge chart."
+    },
+    "VIS_LINE_LABEL": {
+      "label": "Line Chart Label",
+      "description": "Display name shown in the Looker visualization picker for the IBCS Line Chart."
+    },
+    "VIS_TABLE_LABEL": {
+      "label": "Variance Table Label",
+      "description": "Display name shown in the Looker visualization picker for the IBCS Financial Variance Table."
+    },
+    "VIS_TREE_LABEL": {
+      "label": "Decomposition Tree Label",
+      "description": "Display name shown in the Looker visualization picker for the IBCS Decomposition Tree chart."
+    }
+  }
+}
