@@ -26,6 +26,21 @@ export type ResolvedStyleButtonMode = 'visible' | 'hover' | 'hidden';
 /** Valid user-facing config values for `inline_style_button`. */
 export type InlineStyleButtonSetting = 'auto' | 'always' | 'hover' | 'hidden';
 
+/**
+ * What Looker has done with the settings sent from the drawer:
+ * - `local`: no Looker host is connected, edits are a preview only
+ * - `idle`: nothing has been sent yet
+ * - `sent`: an `updateConfig` event is on its way
+ * - `confirmed`: Looker returned the new settings through `updateAsync`
+ * - `unconfirmed`: Looker did not return them in time
+ */
+export type StyleSyncStatus =
+  | 'local'
+  | 'idle'
+  | 'sent'
+  | 'confirmed'
+  | 'unconfirmed';
+
 /** Snapshot passed into `IbcsStyleDrawer.sync()` on every render. */
 export interface StyleDrawerSyncState {
   readonly chartLabel: string;
@@ -33,7 +48,8 @@ export interface StyleDrawerSyncState {
   readonly optionsSignature: string;
   readonly config: LookerVisConfig;
   readonly buttonMode: ResolvedStyleButtonMode;
-  readonly hasHostTrigger: boolean;
+  /** Looker is rendering a PDF or an image: no configuration chrome at all. */
+  readonly isPrint: boolean;
 }
 
 /** Callbacks invoked when the user edits or resets options inside the drawer. */
@@ -175,14 +191,18 @@ export class IbcsStyleDrawer {
   private readonly lookmlPopover: HTMLDivElement;
   private readonly lookmlTextarea: HTMLTextAreaElement;
   private readonly statusEl: HTMLSpanElement;
+  private readonly resetBtn: HTMLButtonElement;
+  private readonly spacer: HTMLDivElement;
   private readonly keydownHandler: (ev: KeyboardEvent) => void;
 
   private isOpen = false;
   private activeSection = '';
   private renderedStructureKey = '';
   private lastState: StyleDrawerSyncState | null = null;
+  private syncStatus: StyleSyncStatus = 'idle';
   private readonly boundControls = new Map<string, BoundControl>();
   private statusResetTimer: ReturnType<typeof setTimeout> | null = null;
+  private resetArmTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly host: HTMLElement,
@@ -315,20 +335,20 @@ export class IbcsStyleDrawer {
     copyBtn.addEventListener('click', () => {
       this.handleCopyLookMl();
     });
-    const resetBtn = htmlEl('button', {
+    this.resetBtn = htmlEl('button', {
       attrs: {
         'type': 'button',
         'class': 'ibcs-cfg-btn ibcs-cfg-btn--subtle',
         'data-ibcs-action': 'reset',
-        'title': 'Reset options in this chart to defaults',
+        'title': 'Reset every option of this chart to its default',
       },
       text: 'Reset',
     });
-    resetBtn.addEventListener('click', () => {
-      this.handleReset();
+    this.resetBtn.addEventListener('click', () => {
+      this.handleResetClick();
     });
     actions.appendChild(copyBtn);
-    actions.appendChild(resetBtn);
+    actions.appendChild(this.resetBtn);
     footer.appendChild(this.statusEl);
     footer.appendChild(actions);
 
@@ -338,6 +358,12 @@ export class IbcsStyleDrawer {
     this.drawer.appendChild(this.lookmlPopover);
     this.drawer.appendChild(footer);
 
+    // Slim strip reserved above the chart for the Style button when the IBCS
+    // title header (which normally makes room for it) is switched off.
+    this.spacer = htmlEl('div', {
+      attrs: {'class': 'ibcs-cfg-spacer', 'data-ibcs-style-spacer': 'true'},
+    });
+    this.host.insertBefore(this.spacer, this.host.firstChild);
     this.host.appendChild(this.triggerBtn);
     this.host.appendChild(this.backdrop);
     this.host.appendChild(this.drawer);
@@ -358,29 +384,14 @@ export class IbcsStyleDrawer {
     this.lastState = state;
     this.subtitleEl.textContent = state.chartLabel;
 
-    // Trigger visibility mode.
-    this.triggerBtn.classList.remove(
-      'ibcs-cfg-trigger--hover',
-      'ibcs-cfg-trigger--hidden',
-    );
-    this.host.classList.remove('ibcs-cfg-has-trigger', 'ibcs-cfg-hover-trigger');
-    if (state.buttonMode === 'hidden') {
-      this.triggerBtn.classList.add('ibcs-cfg-trigger--hidden');
-      if (this.isOpen) {
-        this.setOpen(false);
-      }
-    } else if (state.buttonMode === 'hover') {
-      this.triggerBtn.classList.add('ibcs-cfg-trigger--hover');
-      this.host.classList.add('ibcs-cfg-hover-trigger');
-    } else {
-      this.host.classList.add('ibcs-cfg-has-trigger');
+    // Looker PDF / image rendering never shows any configuration chrome. A
+    // user-selected "Hidden" keeps an open panel usable so the choice can
+    // still be undone; the button is gone once the panel is closed.
+    if (state.isPrint && this.isOpen) {
+      this.setOpen(false);
     }
-
-    if (this.statusResetTimer == null) {
-      this.statusEl.textContent = state.hasHostTrigger
-        ? 'Live Looker sync'
-        : 'Local preview';
-    }
+    this.applyTriggerMode();
+    this.refreshStatus();
 
     if (this.isOpen) {
       this.renderDrawerContents();
@@ -389,7 +400,11 @@ export class IbcsStyleDrawer {
 
   /** Opens or closes the slide-over Style panel. */
   setOpen(open: boolean): void {
-    if (open && this.lastState?.buttonMode === 'hidden') {
+    const state = this.lastState;
+    if (
+      open &&
+      (state == null || state.isPrint || state.buttonMode === 'hidden')
+    ) {
       return;
     }
     this.isOpen = open;
@@ -398,14 +413,27 @@ export class IbcsStyleDrawer {
     this.drawer.classList.toggle('is-open', open);
     if (!open) {
       this.lookmlPopover.classList.remove('is-visible');
+      this.disarmReset();
     } else {
       this.renderDrawerContents();
     }
+    this.refreshStatus();
   }
 
   /** Returns whether the drawer is currently open. */
   getOpen(): boolean {
     return this.isOpen;
+  }
+
+  /** Updates the persistence indicator shown in the drawer footer. */
+  setSyncStatus(status: StyleSyncStatus): void {
+    this.syncStatus = status;
+    this.refreshStatus();
+  }
+
+  /** Shows or hides the strip reserved above the chart for the Style button. */
+  setTopReserve(reserve: boolean): void {
+    this.spacer.style.display = reserve ? 'block' : 'none';
   }
 
   /** Cleans up global event listeners and timers. */
@@ -417,20 +445,88 @@ export class IbcsStyleDrawer {
       clearTimeout(this.statusResetTimer);
       this.statusResetTimer = null;
     }
+    if (this.resetArmTimer != null) {
+      clearTimeout(this.resetArmTimer);
+      this.resetArmTimer = null;
+    }
+  }
+
+  private applyTriggerMode(): void {
+    const state = this.lastState;
+    const mode: ResolvedStyleButtonMode =
+      state == null || state.isPrint ? 'hidden' : state.buttonMode;
+    this.triggerBtn.classList.toggle(
+      'ibcs-cfg-trigger--hidden',
+      mode === 'hidden',
+    );
+    this.triggerBtn.classList.toggle('ibcs-cfg-trigger--hover', mode === 'hover');
+    this.host.classList.toggle('ibcs-cfg-has-trigger', mode === 'visible');
+    this.host.classList.toggle('ibcs-cfg-hover-trigger', mode === 'hover');
+  }
+
+  /**
+   * Writes the footer status. The drawer only claims that settings are saved
+   * once Looker has returned them; until then it says what it actually knows.
+   */
+  private refreshStatus(): void {
+    if (this.statusResetTimer != null) {
+      return; // A transient message (copy / reset) is showing.
+    }
+    const state = this.lastState;
+    let text: string;
+    let hint = '';
+    let warn = false;
+    if (this.syncStatus === 'unconfirmed') {
+      text = 'Not confirmed by Looker';
+      hint =
+        'Looker has not returned these settings. They are previewed here and may not be saved in this view.';
+      warn = true;
+    } else if (
+      this.isOpen &&
+      state != null &&
+      !state.isPrint &&
+      state.buttonMode === 'hidden'
+    ) {
+      text = 'Button hides when this panel closes';
+      hint =
+        'To show the Style button again, change "In-Chart Style Button" in classic Explore or in the dashboard LookML.';
+      warn = true;
+    } else {
+      switch (this.syncStatus) {
+        case 'local':
+          text = 'Preview only';
+          hint = 'No Looker host is connected, so changes are not saved.';
+          break;
+        case 'sent':
+          text = 'Sending to Looker…';
+          break;
+        case 'confirmed':
+          text = 'Saved in Looker';
+          break;
+        case 'idle':
+          text = 'Edits apply instantly';
+          break;
+        default: {
+          const exhaustive: never = this.syncStatus;
+          text = exhaustive;
+        }
+      }
+    }
+    this.statusEl.textContent = text;
+    this.statusEl.title = hint;
+    this.statusEl.classList.toggle('is-warn', warn);
   }
 
   private flashStatus(message: string): void {
-    this.statusEl.textContent = message;
     if (this.statusResetTimer != null) {
       clearTimeout(this.statusResetTimer);
     }
+    this.statusEl.textContent = message;
+    this.statusEl.title = '';
+    this.statusEl.classList.remove('is-warn');
     this.statusResetTimer = setTimeout(() => {
       this.statusResetTimer = null;
-      if (this.lastState != null) {
-        this.statusEl.textContent = this.lastState.hasHostTrigger
-          ? 'Live Looker sync'
-          : 'Local preview';
-      }
+      this.refreshStatus();
     }, 2000);
   }
 
@@ -440,12 +536,19 @@ export class IbcsStyleDrawer {
     immediate: boolean,
   ): void {
     this.callbacks.onChange(key, value, immediate);
-    this.flashStatus(
-      this.lastState?.hasHostTrigger ? 'Saved to Looker' : 'Applied',
-    );
   }
 
-  private handleReset(): void {
+  /** Reset is destructive, so the first click only arms the button. */
+  private handleResetClick(): void {
+    if (this.resetArmTimer == null) {
+      this.resetBtn.textContent = 'Confirm reset';
+      this.resetBtn.classList.add('is-armed');
+      this.resetArmTimer = setTimeout(() => {
+        this.disarmReset();
+      }, 3000);
+      return;
+    }
+    this.disarmReset();
     const state = this.lastState;
     if (state == null) {
       return;
@@ -458,6 +561,15 @@ export class IbcsStyleDrawer {
     }
     this.callbacks.onReset(patch);
     this.flashStatus('Reset to defaults');
+  }
+
+  private disarmReset(): void {
+    if (this.resetArmTimer != null) {
+      clearTimeout(this.resetArmTimer);
+      this.resetArmTimer = null;
+    }
+    this.resetBtn.textContent = 'Reset';
+    this.resetBtn.classList.remove('is-armed');
   }
 
   private handleCopyLookMl(): void {
@@ -961,9 +1073,10 @@ function ensureDrawerStylesInjected(): void {
   style.id = STYLE_TAG_ID;
   style.textContent = [
     `.ibcs-cfg-trigger{position:absolute;top:5px;right:8px;z-index:30;display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border:1px solid #DADCE0;border-radius:14px;background:rgba(255,255,255,0.94);color:#3C4043;font-family:${IBCS_TYPOGRAPHY.fontFamily};font-size:11px;font-weight:500;line-height:1.2;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,0.06);opacity:0.9;transition:opacity 140ms ease,border-color 140ms ease,color 140ms ease,box-shadow 140ms ease;}`,
-    `.ibcs-cfg-header-top{transition:padding-right 140ms ease;}`,
-    `.ibcs-cfg-root.ibcs-cfg-has-trigger .ibcs-cfg-header-top{padding-right:74px;}`,
-    `.ibcs-cfg-root.ibcs-cfg-hover-trigger:hover .ibcs-cfg-header-top,.ibcs-cfg-root.ibcs-cfg-hover-trigger:focus-within .ibcs-cfg-header-top{padding-right:74px;}`,
+    `.ibcs-cfg-spacer{display:none;flex:0 0 26px;}`,
+    `.ibcs-hdr>:first-child{transition:padding-right 140ms ease;}`,
+    `.ibcs-cfg-root.ibcs-cfg-has-trigger .ibcs-hdr>:first-child{padding-right:74px;}`,
+    `.ibcs-cfg-root.ibcs-cfg-hover-trigger:hover .ibcs-hdr>:first-child,.ibcs-cfg-root.ibcs-cfg-hover-trigger:focus-within .ibcs-hdr>:first-child{padding-right:74px;}`,
     `.ibcs-cfg-trigger:hover,.ibcs-cfg-trigger[aria-expanded="true"]{opacity:1;border-color:#1A73E8;color:#1A73E8;box-shadow:0 2px 6px rgba(26,115,232,0.16);}`,
     `.ibcs-cfg-trigger--hover{opacity:0;pointer-events:none;}`,
     `.ibcs-cfg-root:hover .ibcs-cfg-trigger--hover,.ibcs-cfg-root:focus-within .ibcs-cfg-trigger--hover,.ibcs-cfg-trigger--hover[aria-expanded="true"]{opacity:0.94;pointer-events:auto;}`,
@@ -1011,12 +1124,14 @@ function ensureDrawerStylesInjected(): void {
     `.ibcs-cfg-link-btn{border:none;background:transparent;color:#1A73E8;font-size:11px;font-weight:500;cursor:pointer;padding:0;}`,
     `.ibcs-cfg-lookml-text{width:100%;box-sizing:border-box;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;border:1px solid #DADCE0;border-radius:4px;padding:6px;background:#FFFFFF;color:#202124;resize:none;}`,
     `.ibcs-cfg-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-top:1px solid #E8EAED;background:#F8F9FA;flex:0 0 auto;}`,
-    `.ibcs-cfg-status{font-size:10.5px;color:#5F6368;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}`,
+    `.ibcs-cfg-status{flex:1 1 auto;min-width:0;font-size:10.5px;color:#5F6368;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}`,
     `.ibcs-cfg-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto;}`,
     `.ibcs-cfg-btn{padding:4px 9px;border:1px solid #DADCE0;border-radius:6px;background:#FFFFFF;color:#1A73E8;font-family:inherit;font-size:11px;font-weight:500;cursor:pointer;}`,
     `.ibcs-cfg-btn:hover{background:#E8F0FE;border-color:#AECBFA;}`,
     `.ibcs-cfg-btn--subtle{color:#5F6368;}`,
     `.ibcs-cfg-btn--subtle:hover{background:#F1F3F4;border-color:#BDC1C6;color:#202124;}`,
+    `.ibcs-cfg-status.is-warn{color:#B3261E;font-weight:600;white-space:normal;line-height:1.25;}`,
+    `.ibcs-cfg-btn.is-armed,.ibcs-cfg-btn.is-armed:hover{background:#FCE8E6;border-color:#F28B82;color:#B3261E;}`,
     `.ibcs-cfg-empty{color:#5F6368;font-size:12px;padding:12px 4px;}`,
   ].join('\n');
   document.head.appendChild(style);

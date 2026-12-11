@@ -124,7 +124,12 @@ export function renderIbcsLine(ctx: IbcsRenderContext): void {
       titleLine: getConfigString(config, 'header_title', '') || defaultTitle,
       messageLine:
         getConfigString(config, 'header_message', '') ||
-        buildLineSummary(dataset, unit, polarity),
+        buildLineSummary(
+          dataset,
+          unit,
+          polarity,
+          useSmallMultiples ? dataset.groups.length : 1,
+        ),
       legendItems,
       palette,
     });
@@ -1141,6 +1146,7 @@ function buildLineSummary(
   dataset: IbcsDataset,
   unit: UnitScaleContext,
   polarity: MetricPolarity,
+  panelCount: number,
 ): string {
   const validPts = dataset.points.filter((p) => p.primaryValue != null);
   if (validPts.length === 0) {
@@ -1163,6 +1169,21 @@ function buildLineSummary(
         favCount += 1;
       }
     }
+  }
+
+  // Small multiples: the first and the last point belong to different panels,
+  // so a "first → last" trend would compare two unrelated series.
+  if (panelCount > 1) {
+    const scope = `${panelCount} panels on a shared scale`;
+    if (cmpCount === 0) {
+      return scope;
+    }
+    const cmpName = getScenarioLabel(
+      dataset.mapping,
+      dataset.mapping.comparisonRole,
+    );
+    const direction = polarity === 'higher_is_good' ? 'above' : 'under';
+    return `${scope} · Favorable (${direction} ${cmpName}) in ${favCount}/${cmpCount} periods`;
   }
 
   let trendPart: string;

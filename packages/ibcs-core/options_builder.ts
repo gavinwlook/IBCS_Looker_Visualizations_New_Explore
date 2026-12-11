@@ -203,7 +203,7 @@ export function createBaseIbcsOptions(
         {'Auto (Explore / Hover on Dashboards)': 'auto'},
         {'Always Visible': 'always'},
         {'Show on Hover Only': 'hover'},
-        {'Hidden': 'hidden'},
+        {'Hidden (re-enable in classic Explore)': 'hidden'},
       ],
       default: 'auto',
       section: 'Plot',

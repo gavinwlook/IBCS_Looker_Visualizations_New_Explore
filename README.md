@@ -8,7 +8,7 @@ A complete suite of all **7 standard IBCS (International Business Communication 
 
 Built with strict TypeScript and pure DOM/SVG primitives with **zero external runtime dependencies**.
 
-> **Why this edition exists:** Looker's **New Explore Experience** (`/explore-next/`) renders custom visualizations cleanly, but does not yet populate the host `Style` tab for custom visualization options. This edition embeds a native-feeling, schema-driven **Style** drawer right inside each visualization so authors can configure every option interactively without switching back to classic Explore — while remaining 100% compatible with classic Explore, Looks, Dashboards, and PDF exports.
+> **Why this edition exists:** Looker's **New Explore Experience** (`/explore-next/`) renders custom visualizations, but does not yet show their options in the host `Style` tab. This edition puts a **Style** drawer inside each visualization, so the options can be edited where the chart is. The same options are still registered with Looker, so classic Explore's **Edit** panel keeps working as before.
 
 > **IBCS Compliance Note:** In accordance with IBCS standards, this suite covers all 7 core IBCS visual types and intentionally omits 3D charts, pie charts, donut charts, and dial gauges due to visual inaccuracy and low information density.
 
@@ -18,16 +18,17 @@ Pre-compiled production bundles are included in `viz/`, along with a root `manif
 
 ## Built-In Style Drawer (New Explore Experience)
 
-Every visualization in this suite shares one lightweight, schema-driven configuration drawer (`packages/ibcs-core/config_drawer.ts`):
+Every visualization in this suite shares one schema-driven configuration drawer (`packages/ibcs-core/config_drawer.ts`):
 
-- **One-click access in New Explore:** Click the subtle **`Style`** pill in the top-right corner of the chart (with automatic spacing beside the IBCS scenario legend) to open the slide-over panel while keeping the live chart visible beside it.
-- **Full 4-tab parity with Classic Explore:** Automatically renders the active chart's exact dynamic option schema across **`Plot`**, **`Header`**, **`Values`**, and **`Data`** — including progressive disclosure (hiding header fields when the header is off, revealing color pickers when `Custom Colors` is selected, and adapting controls to the query shape).
-- **Live persistence via Looker API v2:** Applies edits immediately for instant feedback and persists every change back to Looker via `this.trigger('updateConfig', [patch])` (debounced while typing text/numbers; never triggered from `updateAsync`).
-- **LookML export & one-click reset:** Includes **Copy LookML** (with an automatic selectable fallback box in strict sandboxed iframes) and **Reset** in the drawer footer.
-- **Zero clutter on Dashboards & PDFs:**
-  - Completely hidden during Looker PDF / PNG rendering (`details.print === true`).
-  - Defaults to **`In-Chart Style Button: Auto`** — visible in Explore, hover-only on Dashboards and compact tiles (`crossfilterEnabled`, dashboard referrer, or height `< 260 px`).
-  - Can also be set explicitly to **`Always Visible`**, **`Show on Hover Only`**, or **`Hidden`** (both in the drawer and in LookML via `inline_style_button: "hidden"`).
+- **One click in New Explore:** Click the **`Style`** pill in the top-right corner of the chart to open a slide-over panel; the live chart stays visible beside it. The header legend moves aside for the pill. When the title header is switched off, a slim strip above the chart is reserved for it, so a visible pill does not cover data.
+- **The same four tabs as classic Explore:** **`Plot`**, **`Header`**, **`Values`**, and **`Data`** are rendered from the chart's own option schema, including progressive disclosure (header fields disappear when the header is off, color pickers appear for `Custom Colors`, and controls follow the query shape).
+- **Live preview, then save through the Looker API:** Edits are applied to the chart at once and sent to Looker with `this.trigger('updateConfig', [patch])` (debounced while typing, never sent from `updateAsync`). The drawer footer reports what happened: **Sending to Looker…**, then **Saved in Looker** once Looker returns the new settings, or **Not confirmed by Looker** if it does not.
+- **LookML export and reset:** **Copy LookML** copies the non-default options as dashboard LookML (with a selectable fallback box where the sandboxed iframe blocks the clipboard). **Reset** restores every default and asks for a second click first.
+- **PDF and image rendering:** nothing is drawn when Looker renders with `details.print === true`.
+- **Dashboards:** The visualization API has no documented flag that says a chart is on a dashboard. With **`In-Chart Style Button: Auto`** the pill is shown on hover only when one of three hints is present: the browser reports a dashboard address as the referrer, dashboard cross-filtering is on, or the tile is under 260 px tall. In every other case it stays visible. For published dashboards, set it to **`Show on Hover Only`** or **`Hidden`** (`inline_style_button: "hidden"` in dashboard LookML). Anyone who can see the pill can open the drawer and change how the tile looks for them.
+- **Bringing a hidden button back:** once the button is set to `Hidden` and the panel is closed, it can only be re-enabled from classic Explore's **Edit** panel or by removing `inline_style_button` from the dashboard LookML.
+
+> **Verification status:** The drawer is covered by unit tests and by a local harness that simulates Looker's `updateConfig` round trip. It has not yet been validated against a live Looker instance. If the footer shows **Not confirmed by Looker** on your instance, configure the chart in classic Explore instead; saved settings carry over.
 
 ---
 
@@ -97,7 +98,7 @@ Both common financial modeling shapes work automatically with zero query reshapi
 
 Each visualization exposes four clean configuration tabs — available both inside the **in-canvas Style drawer** (New Explore) and in Classic Explore's **Edit** panel:
 
-- **Plot:** Chart style & orientation, variance tiers (`Δ`, `Δ%`), comparison baseline (**Prior Year (PY)** vs. **Plan / Budget (PL)**), favorable direction (**Higher is Better** vs. **Lower is Better**), **In-Chart Style Button** visibility (`Auto` / `Always Visible` / `Show on Hover Only` / `Hidden`), sorting, Small Multiples / hierarchy toggles, line shading / axis-break, Waterfall mode, and Tree formula/branch controls.
+- **Plot:** Chart style & orientation, variance tiers (`Δ`, `Δ%`), comparison baseline (**Prior Year (PY)** vs. **Plan / Budget (PL)**), favorable direction (**Higher is Better** vs. **Lower is Better**), **In-Chart Style Button** visibility (`Auto`, `Always Visible`, `Show on Hover Only`, `Hidden`), sorting, Small Multiples / hierarchy toggles, line shading / axis-break, Waterfall mode, and Tree formula/branch controls.
 - **Header:** Toggleable IBCS 3-line header (**Subtitle / Context**, **Chart Title**, **Key Takeaway Message**) with smart auto-generated defaults.
 - **Values:** Number scale (`Auto`, `Exact`, `Thousands`, `Millions`, `Billions`), custom unit label override, variance color presets (**Accessible Green / Red**, **IBCS Classic Green / Red**, or **Custom Colors** with color pickers), `% variance` outlier cap, and manual axis maximum for cross-tile scale sync.
 - **Data:** Optional manual overrides for auto-detected **Metric to Plot** and **AC / FC / PL / PY** series mappings.

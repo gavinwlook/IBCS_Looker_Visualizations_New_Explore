@@ -277,6 +277,7 @@ export function createIbcsHeaderElement(
 ): HTMLDivElement {
   const {orgLine, titleLine, messageLine, legendItems, palette} = options;
   const header = htmlEl('div', {
+    attrs: {'class': 'ibcs-hdr'},
     style: [
       `font-family:${IBCS_TYPOGRAPHY.fontFamily}`,
       `color:${palette.textPrimary}`,
@@ -289,7 +290,6 @@ export function createIbcsHeaderElement(
 
   // Top row: Line 1 (Organization / Scope) + inline scenario legend swatches.
   const topRow = htmlEl('div', {
-    attrs: {'class': 'ibcs-cfg-header-top'},
     style:
       'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px;',
   });

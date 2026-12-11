@@ -29,6 +29,7 @@ import type {
 } from './looker_types';
 import {
   buildDynamicScenarioOptions,
+  getConfigBoolean,
   type DynamicOptionsFilter,
 } from './options_builder';
 import {createEmptyStateElement, htmlEl} from './svg_primitives';
@@ -69,6 +70,11 @@ interface InternalPluginState {
   localOverrides: LookerVisConfig;
   pendingTriggerPatch: LookerVisConfig;
   pendingTriggerTimer?: ReturnType<typeof setTimeout>;
+  /** Values sent with `updateConfig` that Looker has not returned yet. */
+  awaitingEcho: Map<string, unknown>;
+  /** Values Looker did not return in time; a late answer is still accepted. */
+  lateEcho: Map<string, unknown>;
+  echoTimer?: ReturnType<typeof setTimeout>;
   lastRenderArgs?: {
     readonly data: readonly LookerRow[];
     readonly queryResponse: LookerQueryResponse;
@@ -129,6 +135,23 @@ export function isPointCrossfilterDimmed(
   return utils.getCrossfilterSelection(point.row, point.primaryPivot) === 2;
 }
 
+/** How long to wait for Looker to return settings sent with `updateConfig`. */
+const ECHO_TIMEOUT_MS = 4000;
+
+/**
+ * Compares two config values the way Looker round-trips them: a number may
+ * come back as a string and a color as a one-item array.
+ */
+function configValuesMatch(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) {
+    return true;
+  }
+  if (a == null || b == null) {
+    return false;
+  }
+  return String(a) === String(b);
+}
+
 /** Creates a complete Looker API v2 visualization plugin with shared guardrails. */
 export function createIbcsPlugin(
   spec: CreateIbcsPluginSpec,
@@ -145,10 +168,27 @@ export function createIbcsPlugin(
       entry = {
         localOverrides: {},
         pendingTriggerPatch: {},
+        awaitingEcho: new Map<string, unknown>(),
+        lateEcho: new Map<string, unknown>(),
       };
       state.set(plugin, entry);
     }
     return entry;
+  };
+
+  /** Sets the final status once nothing is in flight any more. */
+  const settleSyncStatus = (st: InternalPluginState): void => {
+    if (
+      st.awaitingEcho.size > 0 ||
+      Object.keys(st.pendingTriggerPatch).length > 0
+    ) {
+      return;
+    }
+    if (st.echoTimer != null) {
+      clearTimeout(st.echoTimer);
+      st.echoTimer = undefined;
+    }
+    st.drawer?.setSyncStatus(st.lateEcho.size > 0 ? 'unconfirmed' : 'confirmed');
   };
 
   const flushUpdateConfig = (
@@ -165,9 +205,43 @@ export function createIbcsPlugin(
     }
     const patch: LookerVisConfig = {...st.pendingTriggerPatch};
     st.pendingTriggerPatch = {};
-    if (typeof plugin.trigger === 'function') {
-      plugin.trigger('updateConfig', [patch]);
+    if (typeof plugin.trigger !== 'function') {
+      st.drawer?.setSyncStatus('local');
+      return;
     }
+    // Looker calls `updateAsync` again with the merged config once it has
+    // accepted an update. Remember what was sent, so the drawer reports
+    // "saved" only after Looker has actually returned the new values.
+    for (const [key, value] of Object.entries(patch)) {
+      // A newer value replaces whatever was still outstanding for this key.
+      st.awaitingEcho.delete(key);
+      st.lateEcho.delete(key);
+      if (!configValuesMatch(st.lastHostConfig?.[key], value)) {
+        st.awaitingEcho.set(key, value);
+      }
+    }
+    if (st.echoTimer != null) {
+      clearTimeout(st.echoTimer);
+      st.echoTimer = undefined;
+    }
+    if (st.awaitingEcho.size === 0) {
+      settleSyncStatus(st);
+    } else {
+      st.drawer?.setSyncStatus('sent');
+      st.echoTimer = setTimeout(() => {
+        st.echoTimer = undefined;
+        if (st.awaitingEcho.size > 0) {
+          // Stop shielding these values from the host, but keep watching for
+          // a late answer so the warning can be withdrawn.
+          for (const [key, value] of st.awaitingEcho.entries()) {
+            st.lateEcho.set(key, value);
+          }
+          st.awaitingEcho.clear();
+          st.drawer?.setSyncStatus('unconfirmed');
+        }
+      }, ECHO_TIMEOUT_MS);
+    }
+    plugin.trigger('updateConfig', [patch]);
   };
 
   const queueUpdateConfig = (
@@ -181,6 +255,9 @@ export function createIbcsPlugin(
       flushUpdateConfig(plugin, st);
       return;
     }
+    st.drawer?.setSyncStatus(
+      typeof plugin.trigger === 'function' ? 'sent' : 'local',
+    );
     if (st.pendingTriggerTimer != null) {
       clearTimeout(st.pendingTriggerTimer);
     }
@@ -194,16 +271,41 @@ export function createIbcsPlugin(
     hostConfig: LookerVisConfig,
   ): void => {
     const prevHost = st.lastHostConfig;
+
+    // 1. Which of the values sent to Looker have come back?
+    let confirmedAny = false;
+    for (const outstanding of [st.awaitingEcho, st.lateEcho]) {
+      for (const [key, sentVal] of Array.from(outstanding.entries())) {
+        if (configValuesMatch(hostConfig[key], sentVal)) {
+          outstanding.delete(key);
+          confirmedAny = true;
+        }
+      }
+    }
+
+    // 2. Drop local previews that Looker now carries itself.
     for (const [key, overrideVal] of Object.entries(st.localOverrides)) {
+      if (key in st.pendingTriggerPatch || st.awaitingEcho.has(key)) {
+        // A newer local value is still on its way to Looker: a late echo of
+        // an older value must not overwrite what the user is typing.
+        continue;
+      }
       const incoming = hostConfig[key];
-      if (Object.is(incoming, overrideVal)) {
+      if (configValuesMatch(incoming, overrideVal)) {
         delete st.localOverrides[key];
-      } else if (prevHost != null && !Object.is(incoming, prevHost[key])) {
-        // Host value changed independently (e.g. Classic Explore Edit pane).
+      } else if (
+        prevHost != null &&
+        !configValuesMatch(incoming, prevHost[key])
+      ) {
+        // Host value changed independently (e.g. classic Explore Edit pane).
         delete st.localOverrides[key];
       }
     }
     st.lastHostConfig = {...hostConfig};
+
+    if (confirmedAny) {
+      settleSyncStatus(st);
+    }
   };
 
   const computeEffectiveConfig = (
@@ -248,10 +350,24 @@ export function createIbcsPlugin(
       }
     }
 
-    const width = chartHost.clientWidth || st.wrap?.clientWidth || 640;
-    const height = chartHost.clientHeight || st.wrap?.clientHeight || 400;
     const isPrint = details?.print === true;
     const isCrossfilterEnabled = details?.crossfilterEnabled === true;
+
+    // Decide where the Style button goes before measuring the chart area:
+    // with the title header off, a slim strip above the chart is reserved.
+    const buttonMode = resolveInlineStyleButtonMode({
+      config: effectiveConfig,
+      isPrint,
+      isCrossfilterEnabled,
+      containerHeight: st.wrap?.clientHeight ?? 0,
+    });
+    st.drawer?.setTopReserve(
+      buttonMode === 'visible' &&
+        !getConfigBoolean(effectiveConfig, 'show_ibcs_header', true),
+    );
+
+    const width = chartHost.clientWidth || st.wrap?.clientWidth || 640;
+    const height = chartHost.clientHeight || st.wrap?.clientHeight || 400;
 
     chartHost.replaceChildren();
     spec.render({
@@ -272,22 +388,14 @@ export function createIbcsPlugin(
       },
     });
 
-    if (st.drawer != null) {
-      const buttonMode = resolveInlineStyleButtonMode({
-        config: effectiveConfig,
-        isPrint,
-        isCrossfilterEnabled,
-        containerHeight: height,
-      });
-      st.drawer.sync({
-        chartLabel: spec.label,
-        options: dynamic.options,
-        optionsSignature: dynamic.signature,
-        config: effectiveConfig,
-        buttonMode,
-        hasHostTrigger: typeof plugin.trigger === 'function',
-      });
-    }
+    st.drawer?.sync({
+      chartLabel: spec.label,
+      options: dynamic.options,
+      optionsSignature: dynamic.signature,
+      config: effectiveConfig,
+      buttonMode,
+      isPrint,
+    });
   };
 
   const applyUserConfigPatch = (
@@ -325,6 +433,12 @@ export function createIbcsPlugin(
         clearTimeout(st.pendingTriggerTimer);
         st.pendingTriggerTimer = undefined;
       }
+      if (st.echoTimer != null) {
+        clearTimeout(st.echoTimer);
+        st.echoTimer = undefined;
+      }
+      st.awaitingEcho.clear();
+      st.lateEcho.clear();
       injectLookerFonts();
 
       const wrap = htmlEl('div', {
@@ -377,6 +491,7 @@ export function createIbcsPlugin(
       st.wrap = wrap;
       st.chartHost = chartHost;
       st.drawer = drawer;
+      drawer.setSyncStatus(typeof this.trigger === 'function' ? 'idle' : 'local');
 
       if (typeof ResizeObserver !== 'undefined') {
         let lastW = 0;
@@ -435,13 +550,14 @@ export function createIbcsPlugin(
       if (data == null || data.length === 0) {
         st.lastRenderArgs = undefined;
         chartHost.replaceChildren(createEmptyStateElement('No results'));
+        st.drawer?.setTopReserve(false);
         st.drawer?.sync({
           chartLabel: spec.label,
           options: {},
           optionsSignature: '',
           config,
           buttonMode: 'hidden',
-          hasHostTrigger: typeof this.trigger === 'function',
+          isPrint: details?.print === true,
         });
         done();
         return;
@@ -468,13 +584,14 @@ export function createIbcsPlugin(
         chartHost.replaceChildren(
           createEmptyStateElement(`Select at least ${shortReq}.`),
         );
+        st.drawer?.setTopReserve(false);
         st.drawer?.sync({
           chartLabel: spec.label,
           options: {},
           optionsSignature: '',
           config,
           buttonMode: 'hidden',
-          hasHostTrigger: typeof this.trigger === 'function',
+          isPrint: details?.print === true,
         });
         done();
         return;

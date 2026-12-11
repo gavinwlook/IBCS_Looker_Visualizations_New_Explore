@@ -174,4 +174,58 @@ describe('ibcs_line visualization', () => {
     expect(svg!.querySelectorAll('rect[stroke-width="1.4"]').length).toBe(0);
     expect(svg!.querySelectorAll('circle').length).toBe(4);
   });
+
+  it('summarizes small multiples without comparing the first and last panel', () => {
+    const queryResponse: LookerQueryResponse = {
+      fields: {
+        dimension_like: [
+          {name: 'fin.month', label: 'Month'},
+          {name: 'fin.region', label: 'Region'},
+        ],
+        measure_like: [{name: 'fin.revenue', label: 'Net Revenue'}],
+      },
+      pivots: [
+        {key: 'AC', data: {'fin.version': 'AC'}},
+        {key: 'PY', data: {'fin.version': 'PY'}},
+      ],
+    };
+    const data: LookerRow[] = [
+      {
+        'fin.month': {value: 'Apr'},
+        'fin.region': {value: 'North'},
+        'fin.revenue': {'AC': {value: 100}, 'PY': {value: 90}},
+      },
+      {
+        'fin.month': {value: 'May'},
+        'fin.region': {value: 'North'},
+        'fin.revenue': {'AC': {value: 110}, 'PY': {value: 95}},
+      },
+      {
+        'fin.month': {value: 'Apr'},
+        'fin.region': {value: 'South'},
+        'fin.revenue': {'AC': {value: 40}, 'PY': {value: 50}},
+      },
+      {
+        'fin.month': {value: 'May'},
+        'fin.region': {value: 'South'},
+        'fin.revenue': {'AC': {value: 45}, 'PY': {value: 44}},
+      },
+    ];
+
+    ibcsLinePlugin.create(container, {});
+    ibcsLinePlugin.updateAsync(
+      data,
+      container,
+      {'comparison_scenario': 'PY', 'enable_small_multiples': true},
+      queryResponse,
+      {print: true},
+      () => {},
+    );
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('2 panels on a shared scale');
+    expect(text).toContain('Favorable (above PY) in 3/4 periods');
+    // North April (100) must never be presented as trending to South May (45).
+    expect(text).not.toContain('Apr: 100');
+  });
 });
